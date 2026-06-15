@@ -34,19 +34,29 @@ impl<S: BlobBackend> AsyncRead for Arc<S> {
     ) -> impl Future<Output = Result<Vec<PathBuf>>> + Send + 'static {
         let store = self.clone();
         let prefix_path = prefix.to_path_buf();
-        let prefix = build_key(prefix);
+        // Contract (see `local_list_files`): a byte prefix on the final path
+        // component, e.g. `dir/page_` lists `dir/page_0.dat`, `dir/page_1.dat`.
+        // object_store's `list` matches whole path segments, so list the parent
+        // directory (which is segment-aligned) and byte-prefix filter ourselves.
+        let prefix_str = prefix.to_string_lossy().into_owned();
+        let dir_prefix = prefix
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(build_dir_prefix);
 
         async move {
             use futures::TryStreamExt;
 
             match store
-                .list(Some(&prefix))
+                .list(dir_prefix.as_ref())
                 .try_collect::<Vec<object_store::ObjectMeta>>()
                 .await
             {
                 Ok(entries) => Ok(entries
                     .into_iter()
-                    .map(|e| PathBuf::from(e.location.to_string()))
+                    .map(|e| e.location.to_string())
+                    .filter(|key| key.starts_with(&prefix_str))
+                    .map(PathBuf::from)
                     .collect()),
                 Err(object_store::Error::NotFound { .. }) => {
                     Err(UniversalIoError::NotFound { path: prefix_path })
@@ -294,6 +304,32 @@ mod tests {
     #[test]
     fn kind_is_inmemory_tagged_as_s3() {
         assert_eq!(<Arc<InMemory> as AsyncRead>::kind(), UniversalKind::S3);
+    }
+
+    #[test]
+    fn list_files_byte_prefixes_final_component() {
+        // `list_files` must match the documented byte-prefix contract on the
+        // final path component (gridstore relies on `dir/page_` → page files),
+        // not object_store's whole-segment `list` semantics.
+        let runtime = BridgeRuntime::global();
+        let store = inmemory_with(
+            &runtime,
+            &[
+                ("dir/page_0.dat", b"a"),
+                ("dir/page_1.dat", b"b"),
+                ("dir/tracker.dat", b"c"),
+                ("dir/sub/page_9.dat", b"d"),
+                ("other/page_0.dat", b"e"),
+            ],
+        );
+        let mut files: Vec<String> = runtime
+            .block_on(store.list_files(Path::new("dir/page_")))
+            .expect("list_files")
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["dir/page_0.dat", "dir/page_1.dat"]);
     }
 
     #[test]
