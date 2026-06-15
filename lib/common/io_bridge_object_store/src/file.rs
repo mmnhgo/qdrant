@@ -16,6 +16,12 @@ use crate::runtime::BridgeRuntime;
 /// backend's async operations through a [`BridgeRuntime`]:
 ///   * single reads / metadata lookups via `block_on`,
 ///   * batched/pipelined reads via the runtime's worker thread (MPSC channel).
+///
+/// `Clone` is required to use a blob file as a [`DiskCacheRemote`][1] (local
+/// disk cache over S3); every field is cheaply cloneable.
+///
+/// [1]: common::universal_io::DiskCacheRemote
+#[derive(Clone)]
 pub struct BlobFile<A: AsyncRead> {
     pub(crate) inner: A,
     pub(crate) runtime: BridgeRuntime,
