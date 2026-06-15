@@ -195,11 +195,14 @@ impl<S: UniversalRead> OnDiskGeoIndex<S> {
 
         let mut deleted = deleted_points.to_owned();
 
+        // Read-only: the deleted bits are only read here (`read_all`), so open
+        // non-writeable — a write-enforced backend (read-only disk cache over
+        // S3) rejects a writeable open.
         let deleted_payload_mmap = StoredBitSlice::<S>::open(
             fs,
             &deleted_path,
             OpenOptions {
-                writeable: true,
+                writeable: false,
                 need_sequential: false,
                 populate,
                 advice: AdviceSetting::Global,
